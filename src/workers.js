@@ -30,7 +30,7 @@ class RemoteWorker {
     try {
       const headers = { 'Content-Type': 'application/json' };
       if (this.token) headers.Authorization = `Bearer ${this.token}`;
-      const response = await this.fetchImpl(this.endpoint, { method: 'POST', headers, body: JSON.stringify({ experiment }), signal: AbortSignal.timeout(this.timeoutMs) });
+      const response = await this.fetchImpl(this.endpoint, { method: 'POST', headers, body: JSON.stringify({ experiment }), redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
       if (!response.ok) {
         const detail = await response.text().catch(() => '');
         throw new Error(`Remote worker ${this.id} failed: ${response.status}${detail ? ` — ${detail}` : ''}`);
@@ -42,12 +42,17 @@ class RemoteWorker {
         return { experiment, workerId: this.id, metrics: { ...payload.metrics, simulated: false } };
       }
       if (!payload.jobId) throw new Error(`Remote worker ${this.id} returned neither metrics nor jobId.`);
-      const jobUrl = new URL(payload.statusUrl || `/jobs/${encodeURIComponent(payload.jobId)}`, this.endpoint).toString();
+      const workerOrigin = new URL(this.endpoint);
+      const jobUrlObject = new URL(payload.statusUrl || `/jobs/${encodeURIComponent(payload.jobId)}`, workerOrigin);
+      if (jobUrlObject.origin !== workerOrigin.origin || jobUrlObject.username || jobUrlObject.password) {
+        throw new Error(`Remote worker ${this.id} returned a status URL outside its configured origin.`);
+      }
+      const jobUrl = jobUrlObject.toString();
       const deadline = Date.now() + this.timeoutMs;
       let lastProgress = null;
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, this.pollIntervalMs));
-        const statusResponse = await this.fetchImpl(jobUrl, { headers, signal: AbortSignal.timeout(Math.min(this.timeoutMs, 30_000)) });
+        const statusResponse = await this.fetchImpl(jobUrl, { headers, redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 30_000)) });
         if (!statusResponse.ok) throw new Error(`Remote worker ${this.id} job ${payload.jobId} status failed: ${statusResponse.status}`);
         const job = await statusResponse.json();
         const progress = job.progress ?? 0;
