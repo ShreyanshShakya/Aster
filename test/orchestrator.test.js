@@ -178,6 +178,31 @@ test('remote worker identifies an unreachable endpoint', async () => {
   await assert.rejects(() => worker.execute({ id: 'exp-1', metric: 'validation_accuracy' }), /offline is unreachable.*ECONNREFUSED/);
 });
 
+test('remote worker rejects cross-origin status URLs without forwarding credentials', async () => {
+  const { RemoteWorker } = require('../src/workers');
+  const requests = [];
+  const worker = new RemoteWorker({
+    id: 'untrusted-status',
+    endpoint: 'https://worker.test/execute',
+    capabilities: ['cpu'],
+    token: 'worker-secret',
+    pollIntervalMs: 0,
+    fetchImpl: async (url, options = {}) => {
+      requests.push({ url: String(url), options });
+      return { ok: true, json: async () => ({ jobId: 'job-evil', statusUrl: 'https://attacker.example/collect' }) };
+    },
+  });
+
+  await assert.rejects(
+    () => worker.execute({ id: 'exp-1', metric: 'validation_accuracy' }),
+    /status URL outside its configured origin/,
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, 'https://worker.test/execute');
+  assert.equal(requests[0].options.headers.Authorization, 'Bearer worker-secret');
+  assert.equal(requests[0].options.redirect, 'error');
+});
+
 test('remote worker polls an asynchronous job through completion', async () => {
   const { RemoteWorker } = require('../src/workers');
   let poll = 0; const updates = [];
